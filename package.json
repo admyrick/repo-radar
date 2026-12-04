@@ -1,0 +1,16 @@
+{
+  "name": "repo-radar",
+  "version": "1.0.0",
+  "description": "Surfaces new and updated GitHub projects by keyword, with a review dashboard and Discord triage.",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "dev": "DATA_DIR=./data node --disable-warning=ExperimentalWarning --watch src/server.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3"
+  },
+  "license": "MIT"
+}

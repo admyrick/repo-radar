@@ -1,1 +1,159 @@
-# repo-radar
+# Repo Radar
+
+Repo Radar runs on your own server. It searches GitHub for repos that match your keywords and sends new finds to a review inbox. You review the inbox in a dashboard, or with Track/Dismiss buttons in Discord. After you track a repo, Repo Radar keeps checking it for:
+
+- new releases and tags
+- commits to the default branch (all pushes within 24 hours are grouped into one update)
+- README edits and description changes
+- star spikes (by default, at least 25 stars and at least 20% growth within 7 days)
+- the repo being archived or removed
+
+Everything runs in one small container: a Node 24 app with SQLite in a single file, and only one npm dependency (discord.js).
+
+## How it works
+
+```
+every 3h ─┬─ for each keyword: GitHub search
+          │     • repos created since the last check          → Inbox ("New repo")
+          │     • older repos pushed since then, ≥ 5 stars     → Inbox ("Active")
+          ├─ tracked repos: one GraphQL call per 20 repos
+          │     • release / tag / head commit / README blob / description / archived
+          │     • differences from the stored baseline become updates
+          ├─ star snapshots once a day → spike detection
+          └─ Discord: new inbox repos with Track/Dismiss buttons, plus tracked-repo updates
+             (more than 8 in one check are posted as a single digest)
+```
+
+The first search for a keyword looks back 14 days for new repos and 3 days for pushes. After that, each check covers the time since the previous check, with a one-hour overlap. When you track a repo, its baseline is recorded straight away. Its first update shows up at the next change, so tracking an existing repo doesn't flood you with old history.
+
+## Install on ZimaOS
+
+ZimaOS only installs prebuilt images, so the image has to be published somewhere first.
+
+### 1. Get the image
+
+**Option A: let GitHub build it (recommended).** Push this folder to a GitHub repo, for example `admyrick/repo-radar`. The included workflow in `.github/workflows/docker.yml` builds an image for amd64 and arm64 and publishes it to `ghcr.io/admyrick/repo-radar:latest` on every push to `main`.
+
+GHCR packages start out private. Make it pullable in one of two ways:
+
+- Make the package public: GitHub → your profile → Packages → repo-radar → Package settings → Change visibility.
+- Or keep it private and log ZimaOS in to GHCR once over SSH, using a token with `read:packages`:
+  ```sh
+  docker login ghcr.io -u admyrick
+  ```
+
+**Option B: build it on the ZimaOS box.** This needs no registry.
+
+```sh
+scp -r repo-radar you@zimaos.local:/DATA/AppData/repo-radar/src
+ssh you@zimaos.local 'cd /DATA/AppData/repo-radar/src && docker build -t repo-radar:local .'
+```
+
+Then change `image:` in `docker-compose.yml` to `repo-radar:local`. After a rebuild, the container has to be recreated; a restart keeps running the old image.
+
+### 2. Import the compose file
+
+In ZimaOS, go to App Store → **+** → **Install a customized app** → **Import**, then choose `docker-compose.yml`.
+
+The dashboard runs on port **8642**, and the database lives in `/DATA/AppData/repo-radar/data/repo-radar.db`. The app's ZimaOS tile uses the GitHub icon.
+
+If you want a login prompt, set `AUTH_PASSWORD` before importing. Otherwise anyone on your network can open the dashboard.
+
+### 3. Add a GitHub token
+
+You need a token for update checks, and it also speeds up searches.
+
+1. Go to GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token.
+2. Choose **Public repositories (read-only)** for repository access. No other permissions are needed.
+3. Paste the token into the dashboard under **Settings → GitHub**. You can also set `GITHUB_TOKEN` in the compose file.
+
+Search, which runs about 30 calls a minute with a token, is the slow part. With the 33 starter keywords, a check takes about 2–3 minutes. Tracked-repo checks cost 1 GraphQL call per 20 repos.
+
+### 4. Connect Discord (optional)
+
+**Bot with buttons:**
+
+1. Go to [discord.com/developers](https://discord.com/developers/applications) → New Application → Bot → Reset Token, and copy the token.
+2. Under OAuth2 → URL Generator, tick `bot`, then the permissions **Send Messages**, **Embed Links** and **Read Message History**. Open the generated URL and add the bot to your server.
+3. In Discord, turn on User Settings → Advanced → Developer Mode. Then right-click your alerts channel → **Copy Channel ID**.
+4. In the dashboard's **Settings → Discord**, paste the bot token and channel ID, and set **Dashboard address** (for example `http://zimaos.local:8642`). Then press **Send a test message**.
+
+The bot connects out to Discord, so you don't need port forwarding or a public URL. No privileged intents are required.
+
+**Webhook only:** paste a channel webhook URL instead. You get the same alerts, but without buttons.
+
+When you triage a repo in the dashboard, the original Discord message is updated to match. The reverse works too.
+
+## Using the dashboard
+
+| Key | Action |
+| --- | --- |
+| <kbd>J</kbd>/<kbd>K</kbd> or ↓/↑ | Move through the list |
+| <kbd>A</kbd> | Track |
+| <kbd>B</kbd> (or <kbd>X</kbd>) | Dismiss |
+| <kbd>I</kbd> | Back to the inbox |
+| <kbd>U</kbd> | Undo the last triage |
+| <kbd>O</kbd> | Open on GitHub |
+| <kbd>N</kbd> | Write a note |
+| <kbd>Space</kbd> | Select for bulk actions |
+| <kbd>/</kbd> | Search |
+| <kbd>G</kbd> then <kbd>I</kbd>/<kbd>T</kbd>/<kbd>A</kbd>/<kbd>K</kbd>/<kbd>S</kbd> | Go to Inbox, Tracked, Activity, Keywords or Settings |
+
+- **Inbox**: new discoveries, with the README rendered in the side pane. You can filter by keyword, language, or new versus active, and sort by "fastest growing" to bring up repos that are gaining stars quickly.
+- **Tracked**: repos you follow, sorted by their latest update.
+- **Activity**: updates on tracked repos, grouped by day. Selecting one marks it as seen.
+- **Dismissed**: never comes back to the inbox. **Block owner** dismisses everything from that user or org and skips them in future searches.
+- **Keywords**: add several at once (one per line), group them, switch them on or off, and use **Preview** to see how noisy a query is before relying on it.
+- **Settings**: tokens, schedule, thresholds and a log of recent checks. **Download review state** exports your keywords, tracked repos with notes, and dismissed repos as JSON.
+
+### Keyword syntax
+
+Each keyword is a fragment of a [GitHub repository search](https://docs.github.com/en/search-github/searching-on-github/searching-for-repositories). Repo Radar adds the date, star and fork filters itself.
+
+```
+muos                          name, description or topics
+minui OR nextui               either term
+"pegasus frontend"            exact phrase
+topic:retro-handheld          repos with that topic
+anbernic in:readme            also search READMEs (noisier)
+emulator language:kotlin      language filter
+user:rocknix                  everything from one owner
+```
+
+When you change a keyword's query, it gets a fresh lookback window on the next check.
+
+## Settings reference
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Check every | 180 min | `POLL_INTERVAL_MINUTES` env var also works |
+| New repos: first look back | 14 days | per keyword, first search only |
+| Active repos: first look back | 3 days | |
+| Active repos: minimum stars | 5 | keeps brand-new forks and spam out of "Active" |
+| Results per search | 2 pages (200) | GitHub returns at most 1,000 results per query |
+| Group commits within | 24 h | |
+| Star spike | +25 and +20% in 7 days | |
+| Digest above | 8 items | per check, per type |
+
+Environment variables (`GITHUB_TOKEN`, `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `DISCORD_WEBHOOK_URL`, `DASHBOARD_URL`) are used when the matching field in Settings is empty. Values saved in the dashboard take priority.
+
+## Running elsewhere
+
+```sh
+docker compose up -d          # any Docker host; the x-casaos blocks are ignored
+# or, without Docker (Node 22.13+):
+npm install && DATA_DIR=./data npm start
+```
+
+## Files
+
+```
+src/server.js    HTTP API, static dashboard, startup
+src/poller.js    scheduler, keyword discovery, GraphQL update checks, star spikes
+src/github.js    REST/GraphQL client with rate-limit pacing
+src/discord.js   bot (buttons) or webhook alerts
+src/repos.js     queries shared by the API, poller and bot
+src/db.js        SQLite schema and settings
+src/seed.js      starter keywords (applied once, on first start)
+public/          dashboard (plain HTML/CSS/JS, no build step)
+```
