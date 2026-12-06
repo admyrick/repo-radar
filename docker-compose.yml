@@ -2,14 +2,16 @@
 # Also works anywhere with `docker compose up -d` (the x-casaos blocks are ignored there).
 #
 # Before importing:
-#   1. Change `image:` if your GitHub username isn't admyrick, or if you built the image on the host (see README).
+#   1. `image:` pulls from Docker Hub as admyrick/repo-radar. Change it if your Docker Hub username differs.
+#      Alternatives: ghcr.io/admyrick/repo-radar:latest (the GHCR package must be public, since ZimaOS
+#      falls back to a dead mirror for private ghcr.io images), or repo-radar:local if built on the host.
 #   2. Optionally set AUTH_PASSWORD so the dashboard asks for a login.
 # The GitHub token and Discord details are entered later in the dashboard's Settings page,
 # so no secrets need to live in this file.
 name: repo-radar
 services:
   repo-radar:
-    image: ghcr.io/admyrick/repo-radar:latest
+    image: admyrick/repo-radar:latest
     container_name: repo-radar
     restart: unless-stopped
     ports:

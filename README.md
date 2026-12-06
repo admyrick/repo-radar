@@ -32,15 +32,21 @@ ZimaOS only installs prebuilt images, so the image has to be published somewhere
 
 ### 1. Get the image
 
-**Option A: let GitHub build it (recommended).** Push this folder to a GitHub repo, for example `admyrick/repo-radar`. The included workflow in `.github/workflows/docker.yml` builds an image for amd64 and arm64 and publishes it to `ghcr.io/admyrick/repo-radar:latest` on every push to `main`.
+**Option A: let GitHub build it (recommended).** On every push to `main`, the workflow in `.github/workflows/docker.yml` builds an image for amd64 and arm64. It publishes the image to Docker Hub and to GitHub Container Registry (GHCR).
 
-GHCR packages start out private. Make it pullable in one of two ways:
+Docker Hub is the better source for ZimaOS. ZimaOS pulls Docker Hub images reliably. For ghcr.io images, if the direct pull fails, ZimaOS falls back to a third-party mirror (`ghcr.1panel.live`) that no longer exists, so the install fails with `lookup ghcr.1panel.live: no such host`. Private GHCR packages always hit this, because the anonymous pull is refused first.
 
-- Make the package public: GitHub → your profile → Packages → repo-radar → Package settings → Change visibility.
-- Or keep it private and log ZimaOS in to GHCR once over SSH, using a token with `read:packages`:
-  ```sh
-  docker login ghcr.io -u admyrick
-  ```
+To turn on Docker Hub publishing, do this once:
+
+1. On [hub.docker.com](https://hub.docker.com), go to Account settings → Personal access tokens → Generate new token, and give it **Read & Write** access.
+2. In this GitHub repo, go to Settings → Secrets and variables → Actions:
+   - On the **Variables** tab, add `DOCKERHUB_USERNAME` with your Docker Hub username.
+   - On the **Secrets** tab, add `DOCKERHUB_TOKEN` with the token from step 1.
+3. Re-run the latest **Build image** workflow from the Actions tab, or push to `main`.
+
+The image appears as `<your-username>/repo-radar:latest`. Docker Hub creates the repository as public on first push. Until both settings exist, the Docker Hub steps are skipped and only GHCR is published.
+
+To use GHCR instead, make the package public: GitHub → your profile → Packages → repo-radar → Package settings → Change visibility. Then set `image: ghcr.io/admyrick/repo-radar:latest` in the compose file.
 
 **Option B: build it on the ZimaOS box.** This needs no registry.
 
