@@ -1,0 +1,64 @@
+# Repo Radar, ready for ZimaOS: App Store → "+" → Install a customized app → Import.
+# Also works anywhere with `docker compose up -d` (the x-casaos blocks are ignored there).
+#
+# Before importing:
+#   1. Change `image:` if your GitHub username isn't admyrick, or if you built the image on the host (see README).
+#   2. Optionally set AUTH_PASSWORD so the dashboard asks for a login.
+# The GitHub token and Discord details are entered later in the dashboard's Settings page,
+# so no secrets need to live in this file.
+name: repo-radar
+services:
+  repo-radar:
+    image: ghcr.io/admyrick/repo-radar:latest
+    container_name: repo-radar
+    restart: unless-stopped
+    ports:
+      - target: 8642
+        published: "8642"
+        protocol: tcp
+    environment:
+      TZ: America/New_York
+      AUTH_USER: admin
+      AUTH_PASSWORD: ""
+    volumes:
+      - type: bind
+        source: /DATA/AppData/repo-radar/data
+        target: /data
+    x-casaos:
+      envs:
+        - container: TZ
+          description:
+            en_us: Time zone
+        - container: AUTH_USER
+          description:
+            en_us: Dashboard username (only used when a password is set)
+        - container: AUTH_PASSWORD
+          description:
+            en_us: Dashboard password. Leave empty for no login.
+      ports:
+        - container: "8642"
+          description:
+            en_us: Dashboard
+      volumes:
+        - container: /data
+          description:
+            en_us: Database (repo-radar.db)
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: repo-radar
+  author: Andrew
+  developer: Andrew
+  category: Developer
+  title:
+    en_us: Repo Radar
+  tagline:
+    en_us: New and updated GitHub projects for your keywords
+  description:
+    en_us: Searches GitHub for repos matching your keywords, tracks releases, commits, README changes and star spikes, and lets you triage them from a dashboard or Discord.
+  icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/github.png
+  index: /
+  port_map: "8642"
+  scheme: http
