@@ -57,9 +57,9 @@ x-casaos:
   title:
     en_us: Repo Radar
   tagline:
-    en_us: New and updated GitHub projects for your keywords
+    en_us: Retro handheld discovery, story radar & Discord triage hub
   description:
-    en_us: Searches GitHub for repos matching your keywords, tracks releases, commits, README changes and star spikes, and lets you triage them from a dashboard or Discord.
+    en_us: Polls GitHub, PortMaster, Reddit, RSS, Bluesky, Mastodon, X, and Discord announcements, clusters cross-source buzz, scores catalog drafts & story pitches, and feeds handhelds.wtf and 4 Discord triage channels.
   icon: https://cdn.jsdelivr.net/gh/selfhst/icons/png/github.png
   index: /
   port_map: "8642"

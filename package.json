@@ -1,13 +1,14 @@
 {
   "name": "repo-radar",
-  "version": "1.0.0",
-  "description": "Surfaces new and updated GitHub projects by keyword, with a review dashboard and Discord triage.",
+  "version": "2.0.0",
+  "description": "Self-hosted retro handheld discovery, story-radar, and 4-channel Discord triage hub for handhelds.wtf and retrohandhelds.gg.",
   "type": "module",
   "main": "src/server.js",
   "engines": { "node": ">=22.13" },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
-    "dev": "DATA_DIR=./data node --disable-warning=ExperimentalWarning --watch src/server.js"
+    "dev": "DATA_DIR=./data node --disable-warning=ExperimentalWarning --watch src/server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
   },
   "dependencies": {
     "discord.js": "^14.16.3"
