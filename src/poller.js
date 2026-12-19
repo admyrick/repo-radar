@@ -1,8 +1,22 @@
-// The scheduled job: keyword discovery, update checks on tracked repos, star-spike detection.
-import { db, getSetting, num, bool, nowIso, today, tx } from './db.js';
+// The scheduled hub cycle:
+// 1. GitHub keyword discovery + GraphQL tracked-repo update checks + star-spike detection
+// 2. Pluggable 6-channel source adapters (PortMaster, Reddit, RSS, Bluesky, Mastodon, X)
+// 3. Cross-source 72h clustering + LLM/heuristic dual-scoring
+// 4. Tiered handhelds.wtf Supabase staging & release auto-updates
+// 5. 4-channel Discord triage notifications + daily medium-priority digest
+import { db, num, bool, nowIso, today, tx } from './db.js';
 import { searchRepos, graphql, hasToken } from './github.js';
 import { addEvent, blockedOwners, getRepo, onStatusChange } from './repos.js';
-import { notifyNewRepos, notifyEvents } from './discord.js';
+import {
+  notifyNewRepos,
+  notifyEvents,
+  notifyHighPriorityClusters,
+  sendDailyDigest,
+} from './discord.js';
+import { pollAllSources } from './adapters/index.js';
+import { repoToSignal } from './adapters/githubCatalog.js';
+import { ingestSignals } from './clustering.js';
+import { autoStageClusters, autoUpdateExistingRelease } from './wtfSync.js';
 
 let running = null;
 let currentLog = [];
@@ -30,34 +44,75 @@ export function runInfo() {
 }
 
 /** Starts a run unless one is in progress. Returns the run promise. */
-export function runCycle(trigger = 'schedule') {
+export function runCycle(trigger = 'schedule', { sourcesOnly = false } = {}) {
   if (running) return running;
   running = (async () => {
     currentLog = [];
     const started = nowIso();
     const runId = Number(db.prepare("INSERT INTO runs(trigger, started_at, status) VALUES(?, ?, 'running')").run(trigger, started).lastInsertRowid);
-    const result = { discovered: 0, events: 0, checked: 0 };
+    const result = { discovered: 0, events: 0, checked: 0, signals_ingested: 0, clusters_updated: 0 };
     let error = null;
     try {
-      const newRepos = await discover(result);
-      if (hasToken()) {
-        await checkTracked(result);
-      } else {
-        log('No GitHub token set: skipping update checks on tracked repos (GraphQL needs a token).');
+      let newRepos = [];
+      let spikeSignals = [];
+
+      if (!sourcesOnly) {
+        newRepos = await discover(result);
+        if (hasToken()) {
+          await checkTracked(result);
+        } else {
+          log('No GitHub token set: skipping update checks on tracked repos (GraphQL needs a token).');
+        }
+        const spikeInfo = detectStarSpikes();
+        result.events += spikeInfo.count;
+        spikeSignals = spikeInfo.signals;
       }
-      const spikes = detectStarSpikes();
-      result.events += spikes;
-      await notifyNewRepos(newRepos).catch((e) => log(`Discord (new repos) failed: ${e.message}`));
-      await notifyEvents().catch((e) => log(`Discord (events) failed: ${e.message}`));
-      log(`Done: ${result.discovered} new, ${result.checked} checked, ${result.events} events.`);
+
+      // Phase 2 Multi-Source Hub Discovery
+      log('Polling pluggable multi-source feeds…');
+      const sourceSignals = await pollAllSources(log);
+      const repoSignals = newRepos.map((r) => repoToSignal(r, { reason: 'github_discovery' }));
+      const allSignals = [...repoSignals, ...spikeSignals, ...sourceSignals];
+
+      if (allSignals.length > 0) {
+        const clustered = await ingestSignals(allSignals, { scoreNow: true, log });
+        result.signals_ingested = clustered.signals_inserted;
+        result.clusters_updated = clustered.touched_cluster_ids.length;
+        if (clustered.clusters.length > 0) {
+          await autoStageClusters(clustered.clusters, log).catch((e) => log(`WTF staging failed: ${e.message}`));
+          await notifyHighPriorityClusters(clustered.clusters).catch((e) => log(`Discord (clusters) failed: ${e.message}`));
+        }
+      }
+
+      if (!sourcesOnly) {
+        await notifyNewRepos(newRepos).catch((e) => log(`Discord (new repos) failed: ${e.message}`));
+        await notifyEvents().catch((e) => log(`Discord (events) failed: ${e.message}`));
+      }
+      await sendDailyDigest({ force: false }).catch((e) => log(`Discord (daily digest) failed: ${e.message}`));
+
+      log(`Done: ${result.discovered} repos, ${result.checked} checked, ${result.events} events, ${result.signals_ingested} signals → ${result.clusters_updated} clusters.`);
     } catch (e) {
       error = e;
       log(`Run failed: ${e.message}`);
       console.error(e);
     }
-    db.prepare('UPDATE runs SET finished_at = ?, status = ?, discovered = ?, events = ?, checked = ?, log = ?, error = ? WHERE id = ?')
-      .run(nowIso(), error ? 'error' : 'ok', result.discovered, result.events, result.checked, currentLog.join('\n'), error?.message || null, runId);
-    // Keep the run history short.
+    db.prepare(`
+      UPDATE runs
+      SET finished_at = ?, status = ?, discovered = ?, events = ?, checked = ?,
+          signals_ingested = ?, clusters_updated = ?, log = ?, error = ?
+      WHERE id = ?
+    `).run(
+      nowIso(),
+      error ? 'error' : 'ok',
+      result.discovered,
+      result.events,
+      result.checked,
+      result.signals_ingested,
+      result.clusters_updated,
+      currentLog.join('\n'),
+      error?.message || null,
+      runId,
+    );
     db.prepare('DELETE FROM runs WHERE id < ?').run(runId - 200);
     return result;
   })().finally(() => { running = null; });
@@ -70,7 +125,7 @@ export function runCycle(trigger = 'schedule') {
 const isoNoMs = (d) => new Date(d).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 function buildQueries(kw) {
-  const overlapMs = 60 * 60e3; // 1h overlap so nothing falls between runs
+  const overlapMs = 60 * 60e3;
   const sinceNew = kw.last_run_at
     ? Date.parse(kw.last_run_at) - overlapMs
     : Date.now() - num('new_lookback_days') * 86400e3;
@@ -104,8 +159,6 @@ function upsertFromSearch(item, kwId, source) {
   }
   const kws = new Set(JSON.parse(existing.matched_keywords || '[]'));
   kws.add(kwId);
-  // Tracked repos get description/readme changes from the update check, which turns them into events,
-  // so search results don't overwrite the description for those.
   const descSql = existing.status === 'tracked' ? '' : ', description = ?';
   const args = [item.full_name, item.stargazers_count, item.forks_count, item.open_issues_count, item.language, topics,
     item.pushed_at, item.archived ? 1 : 0, item.owner.avatar_url, JSON.stringify([...kws])];
@@ -172,6 +225,7 @@ function repoSelection(alias, repo) {
 
 export async function checkRepos(repos, result = { checked: 0, events: 0 }) {
   const BATCH = 20;
+  const newReleases = [];
   for (let i = 0; i < repos.length; i += BATCH) {
     const batch = repos.slice(i, i + BATCH);
     const query = `query { ${batch.map((r, j) => repoSelection(`r${j}`, r)).join('\n')} rateLimit { remaining limit resetAt } }`;
@@ -185,10 +239,19 @@ export async function checkRepos(repos, result = { checked: 0, events: 0 }) {
     tx(() => {
       batch.forEach((repo, j) => {
         const node = json.data?.[`r${j}`];
-        result.events += applyCheck(repo, node);
+        const applied = applyCheck(repo, node);
+        result.events += applied.events;
+        if (applied.newRelease) newReleases.push(applied.newRelease);
         result.checked++;
       });
     });
+  }
+  // Tiered auto-update for releases of entries already listed in handhelds.wtf
+  for (const rel of newReleases) {
+    const updated = await autoUpdateExistingRelease(rel.fullName, rel.tag, rel.publishedAt).catch(() => null);
+    if (updated) {
+      log(`Auto-updated handhelds.wtf ${updated.table}/${updated.name} → ${updated.version}`);
+    }
   }
   return result;
 }
@@ -207,9 +270,9 @@ function applyCheck(repo, n) {
     db.prepare('UPDATE repos SET missing_count = ?, last_checked_at = ? WHERE id = ?').run(missing, now, repo.id);
     if (missing === 3) {
       addEvent(repo.id, 'missing', `${repo.full_name} is gone`, { body: 'Deleted, made private or renamed beyond redirect.', url: repo.html_url });
-      return 1;
+      return { events: 1, newRelease: null };
     }
-    return 0;
+    return { events: 0, newRelease: null };
   }
 
   const release = n.releases?.nodes?.find((r) => !r.isDraft) || null;
@@ -218,6 +281,7 @@ function applyCheck(repo, n) {
   const readmeOid = n.rm1?.oid || n.rm2?.oid || n.rm3?.oid || n.rm4?.oid || n.rm5?.oid || null;
   const hasBaseline = !!repo.baseline_at;
   let events = 0;
+  let newRelease = null;
   const ev = (type, title, opts) => { addEvent(repo.id, type, title, opts); events++; };
 
   if (hasBaseline) {
@@ -227,6 +291,9 @@ function applyCheck(repo, n) {
         url: release.url,
         data: { tag: release.tagName, prerelease: release.isPrerelease, published_at: release.publishedAt, previous: repo.latest_release_tag },
       });
+      if (!release.isPrerelease) {
+        newRelease = { fullName: n.nameWithOwner, tag: release.tagName, publishedAt: release.publishedAt };
+      }
     }
     if (tag && tag !== repo.latest_tag && tag !== release?.tagName) {
       ev('tag', `${n.nameWithOwner} tagged ${tag}`, { url: `${n.url}/releases/tag/${encodeURIComponent(tag)}`, data: { tag, previous: repo.latest_tag } });
@@ -258,7 +325,7 @@ function applyCheck(repo, n) {
       tag ?? repo.latest_tag, head?.oid ?? repo.head_oid, head?.committedDate ?? repo.head_committed_at, readmeOid ?? repo.readme_oid,
       now, now, repo.id);
   snapshotStars(repo.id, n.stargazerCount);
-  return events;
+  return { events, newRelease };
 }
 
 function recordPush(repo, n, head) {
@@ -301,6 +368,7 @@ function detectStarSpikes() {
       (SELECT s.stars FROM star_snapshots s WHERE s.repo_id = r.id AND s.day >= ? AND s.day < ? ORDER BY s.day ASC LIMIT 1) AS base
     FROM repos r WHERE r.status != 'dismissed'`).all(sinceDay, today());
   let n = 0;
+  const signals = [];
   tx(() => {
     for (const r of rows) {
       if (r.base == null) continue;
@@ -312,15 +380,16 @@ function detectStarSpikes() {
       addEvent(r.id, 'stars', `${r.full_name} gained ${gain} stars in ${days} days`, {
         body: `${r.base} → ${r.stars}`, url: `${r.html_url}/stargazers`, data: { from: r.base, to: r.stars, days },
       });
+      const fullRepo = getRepo(r.id);
+      if (fullRepo) signals.push(repoToSignal(fullRepo, { reason: 'star_spike', starGain: gain }));
       n++;
     }
   });
   if (n) log(`Star spikes: ${n}`);
-  return n;
+  return { count: n, signals };
 }
 
-// When a repo is tracked, take its baseline right away so the next change is caught.
-onStatusChange(async (repo, from) => {
+onStatusChange(async (repo) => {
   if (repo.status === 'tracked' && !repo.baseline_at && hasToken()) {
     await checkRepos([db.prepare('SELECT * FROM repos WHERE id = ?').get(repo.id)]);
   }
@@ -335,6 +404,6 @@ export function startScheduler() {
     const { next_run_at, last_run } = runInfo();
     if (!last_run || Date.now() >= Date.parse(next_run_at)) runCycle('schedule');
   };
-  setTimeout(tick, 15_000); // first run shortly after boot
+  setTimeout(tick, 15_000);
   setInterval(tick, 60_000);
 }

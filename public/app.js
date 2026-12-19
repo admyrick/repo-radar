@@ -1,4 +1,5 @@
-// Repo Radar dashboard. Plain JS, no build step.
+// Repo Radar Hub dashboard. Plain JS, no build step.
+import { createHubViews } from './hub.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -74,10 +75,17 @@ async function refreshStatus() {
     for (const k of ['inbox', 'tracked', 'dismissed']) setCount(k, s.counts[k]);
     setCount('activity', s.unseen_events, true);
     setCount('keywords', s.keywords.enabled);
+    if (s.hub) {
+      setCount('catalog', s.hub.catalog_staged, true);
+      setCount('stories', s.hub.story_staged, true);
+      setCount('sources', s.hub.sources?.enabled);
+    }
     renderRunbox();
     if (state.wasRunning && !s.run.running) {
       // A run just finished: pull fresh data.
       if (LIST_VIEWS.includes(state.view)) loadList({ keepSel: true });
+      if (state.view === 'catalog' || state.view === 'stories') hub.loadClusters(state.view);
+      if (state.view === 'sources') hub.loadSources();
       if (state.view === 'activity') loadEvents();
       if (state.view === 'keywords') loadKeywords();
     }
@@ -97,7 +105,7 @@ function renderRunbox() {
   const r = s.run;
   const last = r.last_run;
   let line;
-  if (r.running) line = `<div class="state"><span class="dot live"></span><span class="txt">Checking GitHub…</span></div>`;
+  if (r.running) line = `<div class="state"><span class="dot live"></span><span class="txt">Running discovery…</span></div>`;
   else if (!last) line = `<div class="state"><span class="dot"></span><span class="txt">First check starts shortly</span></div>`;
   else if (last.status === 'error') line = `<div class="state"><span class="dot err"></span><span class="txt">Last check failed ${esc(ago(last.finished_at))}</span></div>`;
   else line = `<div class="state"><span class="dot ok"></span><span class="txt">Checked ${esc(ago(last.finished_at))}</span></div>`;
@@ -106,9 +114,9 @@ function renderRunbox() {
   $('#runbox').innerHTML = `${line}
     ${!r.running && last ? `<div class="txt">Next check ${esc(ago(r.next_run_at, { future: true }))}</div>` : ''}
     ${warn}${discord}
-    <button class="btn small" id="runNow" ${r.running ? 'disabled' : ''} title="Check GitHub now">${r.running ? 'Running' : 'Check now'}</button>`;
+    <button class="btn small" id="runNow" ${r.running ? 'disabled' : ''} title="Run full hub check now">${r.running ? 'Running' : 'Check now'}</button>`;
   $('#runNow').onclick = async () => {
-    try { await api('/run', { method: 'POST' }); state.wasRunning = true; toast('Checking GitHub now'); refreshStatusSoon(); } catch (e) { fail(e); }
+    try { await api('/run', { method: 'POST' }); state.wasRunning = true; toast('Running full hub check now'); refreshStatusSoon(); } catch (e) { fail(e); }
   };
 }
 let soon;
@@ -117,19 +125,22 @@ function refreshStatusSoon() { clearTimeout(soon); soon = setTimeout(async () =>
 // ---------------------------------------------------------------------------
 // Routing
 // ---------------------------------------------------------------------------
+const ALL_VIEWS = ['catalog', 'stories', 'sources', 'inbox', 'tracked', 'dismissed', 'activity', 'keywords', 'settings'];
 function route() {
-  const [view, qs] = (location.hash.slice(1) || 'inbox').split('?');
+  const [view, qs] = (location.hash.slice(1) || 'catalog').split('?');
   const params = new URLSearchParams(qs || '');
   const changed = view !== state.view;
-  state.view = ['inbox', 'tracked', 'dismissed', 'activity', 'keywords', 'settings'].includes(view) ? view : 'inbox';
+  state.view = ALL_VIEWS.includes(view) ? view : 'catalog';
   if (changed || params.has('keyword')) {
     state.filters = { q: '', keyword: params.get('keyword') || '', language: '', sort: '', source: '' };
     state.selected.clear();
   }
   $$('#nav a').forEach((a) => { if (a.dataset.view === state.view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  app.classList.toggle('wide-main', ['keywords', 'settings'].includes(state.view));
+  app.classList.toggle('wide-main', ['keywords', 'settings', 'sources'].includes(state.view));
   app.classList.remove('show-detail');
-  if (LIST_VIEWS.includes(state.view)) loadMeta().catch(() => {}).then(() => loadList());
+  if (state.view === 'catalog' || state.view === 'stories') hub.loadClusters(state.view);
+  else if (state.view === 'sources') hub.loadSources();
+  else if (LIST_VIEWS.includes(state.view)) loadMeta().catch(() => {}).then(() => loadList());
   else if (state.view === 'activity') loadEvents();
   else if (state.view === 'keywords') loadKeywords();
   else if (state.view === 'settings') loadSettings();
@@ -335,6 +346,11 @@ function refreshStatusSoonCounts() {
     state.status = s;
     for (const k of ['inbox', 'tracked', 'dismissed']) setCount(k, s.counts[k]);
     setCount('activity', s.unseen_events, true);
+    if (s.hub) {
+      setCount('catalog', s.hub.catalog_staged, true);
+      setCount('stories', s.hub.story_staged, true);
+      setCount('sources', s.hub.sources?.enabled);
+    }
   }).catch(() => {});
 }
 
@@ -692,16 +708,40 @@ const SETTINGS_FORM = [
   ['GitHub', [
     ['github_token', 'Access token', 'A fine-grained token with read access to public repos. Needed for update checks and faster searches.', 'secret'],
   ]],
-  ['Discord', [
-    ['discord_bot_token', 'Bot token', 'Lets the bot post with Track and Dismiss buttons. No public URL or port forwarding needed.', 'secret'],
-    ['discord_channel_id', 'Channel ID', 'Right-click the channel in Discord (Developer Mode on) and copy its ID.', 'text'],
-    ['discord_webhook_url', 'Webhook URL', 'Use instead of a bot for alerts without buttons.', 'secret'],
+  ['Discord (4-Channel Hub & Announcement Ingest)', [
+    ['discord_bot_token', 'Bot token', 'Lets the bot post interactive Publish / Claim / Track / Dismiss buttons. Outbound connection only.', 'secret'],
+    ['discord_channel_id', '#repo-watch Channel ID (Default)', 'Main repo-watch channel ID (also used as fallback if specific channel IDs below are blank).', 'text'],
+    ['discord_catalog_channel_id', '#catalog-drafts Channel ID', 'Channel for handhelds.wtf software/port/emulator/CFW draft cards with [Publish to WTF].', 'text'],
+    ['discord_story_channel_id', '#story-pitches Channel ID', 'Channel for retrohandhelds.gg story pitches with [Claim Story] and [Save to Backlog].', 'text'],
+    ['discord_qa_channel_id', '#qa-alerts Channel ID', 'Channel for non-trivial device QA & scraper exhaustion alerts.', 'text'],
+    ['discord_ingest_channel_ids', 'Announcement Ingest Channel IDs', 'Comma-separated Discord channel IDs (e.g. followed CFW/OEM announcements) to ingest as live signals.', 'text'],
+    ['discord_webhook_url', 'Webhook URL (optional fallback)', 'Use instead of a bot for plain embeds without buttons.', 'secret'],
     ['dashboard_url', 'Dashboard address', 'Used for links in Discord, for example http://zimaos.local:8642', 'text'],
-    ['discord_digest_threshold', 'Digest above', 'More than this many items in one check are posted as a single summary.', 'number'],
-    ['discord_notify_events', 'Post these updates', 'Updates on tracked repos that are sent to Discord.', 'events'],
+    ['discord_high_score_threshold', 'Immediate alert score (≥)', 'Clusters scoring at or above this alert immediately; lower qualifying items roll into the daily digest.', 'number'],
+    ['discord_medium_score_threshold', 'Daily digest min score (≥)', 'Minimum score to include in the daily digest and auto-stage.', 'number'],
+    ['discord_digest_hour', 'Daily digest hour (0–23)', 'Local hour of day to post the medium-priority digest.', 'number'],
+    ['discord_digest_threshold', 'Repo digest above', 'More than this many raw GitHub repos/events in one check become a summary.', 'number'],
+    ['discord_notify_events', 'Post these repo updates', 'Updates on tracked repos sent to #repo-watch.', 'events'],
+  ]],
+  ['LLM Dual-Axis Scorer (Gemini Flash Default)', [
+    ['llm_provider', 'Provider', 'gemini (default), openai_compatible (OpenAI/OpenRouter/Ollama), anthropic, or heuristic_only.', 'select:gemini,openai_compatible,anthropic,heuristic_only'],
+    ['llm_api_key', 'API key', 'GEMINI_API_KEY / LLM_API_KEY. Leave empty to use the built-in zero-cost heuristic scorer.', 'secret'],
+    ['llm_model', 'Model', 'Default: gemini-2.5-flash (fast & low-cost for triage/clustering).', 'text'],
+    ['llm_base_url', 'Custom Base URL (optional)', 'Only for openai_compatible providers (e.g. http://ollama:11434/v1).', 'text'],
+  ]],
+  ['handhelds.wtf Supabase Staging & Auto-Publish', [
+    ['wtf_supabase_url', 'Supabase Project URL', 'e.g. https://xxxx.supabase.co', 'text'],
+    ['wtf_supabase_service_key', 'Service Role Key', 'Used to stage discovery_candidates and 1-click promote approved entries.', 'secret'],
+    ['wtf_admin_url', 'Admin Panel URL', 'Used for the [Edit in Admin] button (default: https://handhelds.wtf/admin).', 'text'],
+    ['wtf_auto_stage_min_score', 'Auto-stage min score', 'Clusters scoring at or above this automatically upsert into discovery_candidates.', 'number'],
+    ['wtf_auto_publish_verified_feeds', 'Auto-update listed releases', 'Automatically update version tags on already-listed handhelds.wtf entries when tracked repos publish stable releases.', 'bool'],
+  ]],
+  ['X / Twitter Adapter (Optional)', [
+    ['x_bearer_token', 'X API v2 Bearer Token', 'Optional. Used for recent search queries on X.', 'secret'],
+    ['x_rss_bridge_url', 'RSS Bridge Base URL', 'Optional fallback (e.g. https://rsshub.app/twitter/user) when no X API token is set.', 'text'],
   ]],
   ['Discovery', [
-    ['poll_interval_minutes', 'Check every (minutes)', 'How often to search GitHub and check tracked repos.', 'number'],
+    ['poll_interval_minutes', 'Check every (minutes)', 'How often to poll GitHub keywords, tracked repos, and pluggable sources.', 'number'],
     ['new_lookback_days', 'New repos: first look back (days)', 'For a new keyword, how far back to look for newly created repos.', 'number'],
     ['active_lookback_days', 'Active repos: first look back (days)', 'For a new keyword, how far back to look for recent pushes.', 'number'],
     ['new_min_stars', 'New repos: minimum stars', 'Brand-new repos usually have none, so 0 shows everything.', 'number'],
@@ -726,9 +766,9 @@ async function loadSettings() {
     const v = s[key];
     let input;
     if (type === 'secret') {
-      input = `<input class="input" type="password" autocomplete="off" data-key="${key}" placeholder="${v.set ? 'Paste a new value to replace it' : 'Not set'}">
-        <span class="secret-state">${v.set ? `Set (${esc(v.hint)})${v.from_env ? ' from the container environment' : ''}` : ''}</span>
-        ${v.set && !v.from_env ? `<button type="button" class="btn small ghost danger" data-clear="${key}">Remove</button>` : ''}`;
+      input = `<input class="input" type="password" autocomplete="off" data-key="${key}" placeholder="${v?.set ? 'Paste a new value to replace it' : 'Not set'}">
+        <span class="secret-state">${v?.set ? `Set (${esc(v.hint)})${v.from_env ? ' from the container environment' : ''}` : ''}</span>
+        ${v?.set && !v.from_env ? `<button type="button" class="btn small ghost danger" data-clear="${key}">Remove</button>` : ''}`;
     } else if (type === 'bool') {
       input = `<input type="checkbox" class="switch" data-key="${key}" ${v === 'true' ? 'checked' : ''}>`;
     } else if (type === 'textarea') {
@@ -737,6 +777,9 @@ async function loadSettings() {
       const on = new Set(String(v).split(',').map((x) => x.trim()));
       input = `<div class="checks" data-key="${key}" data-type="events">${Object.entries(EVENT_NAMES).map(([k, n]) =>
         `<label><input type="checkbox" value="${k}" ${on.has(k) ? 'checked' : ''}> ${n}</label>`).join('')}</div>`;
+    } else if (String(type).startsWith('select:')) {
+      const opts = type.slice(7).split(',');
+      input = `<select class="select" data-key="${key}">${opts.map((o) => `<option value="${esc(o)}" ${v === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
     } else {
       input = `<input class="input" type="${type === 'number' ? 'number' : 'text'}" min="0" data-key="${key}" value="${esc(v)}">`;
     }
@@ -746,20 +789,27 @@ async function loadSettings() {
   main.innerHTML = `<div class="page">
     <form id="settingsForm">
       ${SETTINGS_FORM.map(([title, fields]) => `<h2>${title}</h2>
-        ${title === 'Discord' ? `<p class="hint">${st?.discord.mode === 'bot' ? (st.discord.connected ? `Connected as ${esc(st.discord.user)}.` : `Bot is offline${st.discord.error ? `: ${esc(st.discord.error)}` : ''}.`) : st?.discord.mode === 'webhook' ? 'Posting through a webhook.' : 'Not connected.'}
-          <button type="button" class="btn small" id="testDiscord">Send a test message</button></p>` : ''}
+        ${title.startsWith('Discord') ? `<p class="hint">${st?.discord.mode === 'bot' ? (st.discord.connected ? `Connected as ${esc(st.discord.user)}.` : `Bot is offline${st.discord.error ? `: ${esc(st.discord.error)}` : ''}.`) : st?.discord.mode === 'webhook' ? 'Posting through a webhook.' : 'Not connected.'}
+          <button type="button" class="btn small" id="testDiscord">Test #repo-watch</button>
+          <button type="button" class="btn small" id="testCatalog">Test #catalog-drafts</button>
+          <button type="button" class="btn small" id="testStory">Test #story-pitches</button>
+          <button type="button" class="btn small" id="testQa">Test #qa-alerts</button>
+        </p>` : ''}
+        ${title.startsWith('handhelds.wtf') ? `<p class="hint">${st?.wtf?.configured ? 'Connected to handhelds.wtf Supabase.' : 'Not configured yet.'}
+          <button type="button" class="btn small" id="testWtf">Test Supabase connection</button>
+        </p>` : ''}
         <div class="form">${fields.map(field).join('')}</div>`).join('')}
       <div class="savebar"><button class="btn primary">Save settings</button><span id="saveMsg" style="color:var(--muted)"></span></div>
     </form>
     <h2>Recent checks</h2>
-    <table class="runs"><thead><tr><th>Started</th><th>Trigger</th><th>Result</th><th>New</th><th>Checked</th><th>Updates</th><th></th></tr></thead>
+    <table class="runs"><thead><tr><th>Started</th><th>Trigger</th><th>Result</th><th>Repos</th><th>Checked</th><th>Events</th><th>Signals</th><th>Clusters</th><th></th></tr></thead>
       <tbody>${runs.map((r) => `<tr><td>${esc(new Date(r.started_at).toLocaleString())}</td><td>${esc(r.trigger)}</td>
         <td>${r.status === 'ok' ? 'OK' : r.status === 'running' ? 'Running' : `<span style="color:var(--b)">${esc(r.error || 'Failed')}</span>`}</td>
-        <td>${r.discovered}</td><td>${r.checked}</td><td>${r.events}</td><td><button class="btn small ghost" data-log="${r.id}">Log</button></td></tr>`).join('')
-        || '<tr><td colspan="7" style="color:var(--muted)">No checks yet</td></tr>'}</tbody></table>
+        <td>${r.discovered}</td><td>${r.checked}</td><td>${r.events}</td><td>${r.signals_ingested || 0}</td><td>${r.clusters_updated || 0}</td><td><button class="btn small ghost" data-log="${r.id}">Log</button></td></tr>`).join('')
+        || '<tr><td colspan="9" style="color:var(--muted)">No checks yet</td></tr>'}</tbody></table>
     <pre class="log" id="log" hidden></pre>
     <h2>Backup</h2>
-    <p class="hint">Your keywords, tracked repos with notes, and dismissed repos as JSON. The full database is <code>repo-radar.db</code> in the app's data folder.</p>
+    <p class="hint">Your keywords, pluggable sources, tracked repos, and cluster triage notes as JSON. The full database is <code>repo-radar.db</code> in the app's data folder.</p>
     <a class="btn small" href="/api/export" download="repo-radar-export.json">Download review state</a>
   </div>`;
 
@@ -779,9 +829,22 @@ async function loadSettings() {
   $$('[data-clear]').forEach((b) => (b.onclick = async () => {
     try { await api('/settings', { method: 'PUT', body: { [b.dataset.clear]: '' } }); toast('Removed'); loadSettings(); } catch (err) { fail(err); }
   }));
-  $('#testDiscord').onclick = async (e) => {
+  const wireTest = (id, channel) => {
+    const el = $(id);
+    if (!el) return;
+    el.onclick = async (e) => {
+      e.target.disabled = true;
+      try { await api('/discord/test', { method: 'POST', body: { channel } }); toast(`Test message sent to ${channel}`); } catch (err) { fail(err); }
+      e.target.disabled = false;
+    };
+  };
+  wireTest('#testDiscord', 'watch');
+  wireTest('#testCatalog', 'catalog');
+  wireTest('#testStory', 'story');
+  wireTest('#testQa', 'qa');
+  if ($('#testWtf')) $('#testWtf').onclick = async (e) => {
     e.target.disabled = true;
-    try { await api('/discord/test', { method: 'POST' }); toast('Test message sent'); } catch (err) { fail(err); }
+    try { await api('/wtf/test', { method: 'POST' }); toast('handhelds.wtf Supabase connected!'); } catch (err) { fail(err); }
     e.target.disabled = false;
   };
   main.querySelector('.runs').onclick = async (e) => {
@@ -807,8 +870,18 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (gPending) {
     gPending = false;
-    const dest = { i: 'inbox', t: 'tracked', a: 'activity', d: 'dismissed', k: 'keywords', s: 'settings' }[k];
+    const dest = { c: 'catalog', p: 'stories', f: 'sources', i: 'inbox', t: 'tracked', a: 'activity', d: 'dismissed', k: 'keywords', s: 'settings' }[k];
     if (dest) { location.hash = dest; e.preventDefault(); }
+    return;
+  }
+  const inClusters = state.view === 'catalog' || state.view === 'stories';
+  if (inClusters) {
+    if (k === 'j' || k === 'arrowdown') { hub.moveCluster(1, state.view); e.preventDefault(); return; }
+    if (k === 'k' || k === 'arrowup') { hub.moveCluster(-1, state.view); e.preventDefault(); return; }
+    if (['a', 'b', 'o', 'n'].includes(k)) { hub.triggerQuickAction(k); if (k === 'n') e.preventDefault(); return; }
+    if (k === '/' && $('#cq')) { $('#cq').focus(); e.preventDefault(); return; }
+    if (k === '?') { $('#help').showModal(); return; }
+    if (k === 'g') { gPending = true; setTimeout(() => (gPending = false), 1200); return; }
     return;
   }
   const inList = LIST_VIEWS.includes(state.view) || state.view === 'activity';
@@ -828,6 +901,10 @@ document.addEventListener('keydown', (e) => {
     case 'g': gPending = true; setTimeout(() => (gPending = false), 1200); break;
     default:
   }
+});
+
+const hub = createHubViews({
+  $, $$, esc, fmt, ago, api, toast, fail, app, main, detail, state, refreshStatusSoonCounts, renderBlank,
 });
 
 // ---------------------------------------------------------------------------

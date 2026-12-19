@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Repo Radar</title>
+  <title>Repo Radar Hub</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -13,6 +13,12 @@
       <div class="brand"><img src="/icon.svg" width="30" height="30" alt=""><span>Repo<br>Radar</span></div>
       <nav>
         <ul class="nav" id="nav">
+          <li class="nav-head">Hub Triage</li>
+          <li><a href="#catalog" data-view="catalog"><span class="ico" aria-hidden="true">📦</span><span class="label">Catalog Drafts</span><span class="count" data-count="catalog"></span></a></li>
+          <li><a href="#stories" data-view="stories"><span class="ico" aria-hidden="true">📰</span><span class="label">Story Pitches</span><span class="count" data-count="stories"></span></a></li>
+          <li><a href="#sources" data-view="sources"><span class="ico" aria-hidden="true">🌐</span><span class="label">Sources</span><span class="count" data-count="sources"></span></a></li>
+          <li><hr></li>
+          <li class="nav-head">GitHub Watch</li>
           <li><a href="#inbox" data-view="inbox"><span class="ico" aria-hidden="true">📥</span><span class="label">Inbox</span><span class="count" data-count="inbox"></span></a></li>
           <li><a href="#tracked" data-view="tracked"><span class="ico" aria-hidden="true">📌</span><span class="label">Tracked</span><span class="count" data-count="tracked"></span></a></li>
           <li><a href="#activity" data-view="activity"><span class="ico" aria-hidden="true">🛰️</span><span class="label">Activity</span><span class="count" data-count="activity"></span></a></li>
@@ -26,7 +32,7 @@
     </aside>
 
     <main class="main" id="main"></main>
-    <section class="detail" id="detail" aria-label="Repository details"></section>
+    <section class="detail" id="detail" aria-label="Details"></section>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
@@ -35,15 +41,15 @@
     <h3>Keyboard</h3>
     <div class="keys">
       <span><span class="kbd">J</span> <span class="kbd">K</span> / <span class="kbd">↓</span> <span class="kbd">↑</span></span><span>Move through the list</span>
-      <span><span class="face a">A</span></span><span>Track the selected repo</span>
-      <span><span class="face b">B</span></span><span>Dismiss the selected repo</span>
-      <span><span class="kbd">I</span></span><span>Send back to the inbox</span>
-      <span><span class="kbd">O</span></span><span>Open on GitHub</span>
+      <span><span class="face a">A</span></span><span>Track repo / Publish draft / Claim story</span>
+      <span><span class="face b">B</span></span><span>Dismiss selected item</span>
+      <span><span class="kbd">I</span></span><span>Send back to inbox / staged</span>
+      <span><span class="kbd">O</span></span><span>Open source URL</span>
       <span><span class="kbd">N</span></span><span>Write a note</span>
       <span><span class="kbd">Space</span></span><span>Select for bulk actions</span>
       <span><span class="kbd">U</span></span><span>Undo the last triage</span>
       <span><span class="kbd">/</span></span><span>Search</span>
-      <span><span class="kbd">G</span> then <span class="kbd">I</span> <span class="kbd">T</span> <span class="kbd">A</span></span><span>Go to Inbox, Tracked, Activity</span>
+      <span><span class="kbd">G</span> then <span class="kbd">C</span> <span class="kbd">P</span> <span class="kbd">F</span> <span class="kbd">I</span> <span class="kbd">T</span> <span class="kbd">A</span></span><span>Go to Catalog, Stories, Sources, Inbox, Tracked, Activity</span>
     </div>
     <form method="dialog" style="margin-top:18px"><button class="btn">Close</button></form>
   </dialog>

@@ -1,27 +1,37 @@
-# Repo Radar
+# Repo Radar Hub (v2.0)
 
-Repo Radar runs on your own server. It searches GitHub for repos that match your keywords and sends new finds to a review inbox. You review the inbox in a dashboard, or with Track/Dismiss buttons in Discord. After you track a repo, Repo Radar keeps checking it for:
+Repo Radar runs on your own ZimaOS / Docker server as the central discovery, story-radar, and Discord triage hub for **handhelds.wtf** and **retrohandhelds.gg**.
 
-- new releases and tags
-- commits to the default branch (all pushes within 24 hours are grouped into one update)
-- README edits and description changes
-- star spikes (by default, at least 25 stars and at least 20% growth within 7 days)
-- the repo being archived or removed
+In addition to watching GitHub keywords and tracking repo releases, commits, README edits, and star spikes, Repo Radar v2.0 polls **6 pluggable signal channels**:
 
-Everything runs in one small container: a Node 24 app with SQLite in a single file, and only one npm dependency (discord.js).
+1. **GitHub + Structured Catalogs** — keyword discovery, tracked-repo releases, PortMaster `ports.json`, Obtainium packs, and awesome-lists
+2. **Reddit** — `r/SBCGaming`, `r/EmulationOnAndroid`, `r/Handhelds`, `r/portmaster`, `r/RetroHandhelds` (JSON + automatic RSS fallback)
+3. **Community Hubs & RSS** — GBAtemp, Itch.io, Dolphin/Libretro blogs, and YouTube channel RSS feeds
+4. **Bluesky & Mastodon** — public AppView searches, author feeds, and hashtag timelines (zero auth required)
+5. **X / Twitter** — official API v2 Bearer Token or configurable RSS bridge fallback
+6. **Discord Announcements** — watches bridged/followed OEM & CFW announcement channels directly via the bot
+
+Signals across platforms are merged over a **72-hour rolling window**, scored on two axes (**Catalog Fit** for `handhelds.wtf` and **Editorial Newsworthiness** for `retrohandhelds.gg`) via **Gemini Flash** (or OpenAI-compatible / Anthropic / zero-cost heuristic fallback), staged to `handhelds.wtf` Supabase (`discovery_candidates`), and routed across **4 Discord channels**:
+
+- **`#catalog-drafts`** — `[Publish to WTF]` · `[Watch]` · `[Dismiss]` · `[Edit in Admin]`
+- **`#story-pitches`** — `[Claim Story]` · `[Save to Backlog]` · `[Dismiss]`
+- **`#repo-watch`** — GitHub discoveries & tracked-repo release/commit/star-spike updates
+- **`#qa-alerts`** — incoming webhook alerts (`POST /api/qa-alerts`) from `handhelds.wtf` QA & `handheld.deals` scrapers
+
+Everything still runs in one tiny Node 24 container with SQLite (`node:sqlite`) and a single npm dependency (`discord.js`).
 
 ## How it works
 
 ```
-every 3h ─┬─ for each keyword: GitHub search
-          │     • repos created since the last check          → Inbox ("New repo")
-          │     • older repos pushed since then, ≥ 5 stars     → Inbox ("Active")
-          ├─ tracked repos: one GraphQL call per 20 repos
-          │     • release / tag / head commit / README blob / description / archived
-          │     • differences from the stored baseline become updates
-          ├─ star snapshots once a day → spike detection
-          └─ Discord: new inbox repos with Track/Dismiss buttons, plus tracked-repo updates
-             (more than 8 in one check are posted as a single digest)
+every 3h ─┬─ GitHub keywords + batched GraphQL tracked-repo update checks
+          │     • stable releases of already-listed handhelds.wtf entries auto-update
+          ├─ 6 pluggable source adapters (PortMaster, Reddit, RSS, Bluesky, Mastodon, X)
+          │     • plus real-time Discord announcement ingest channels
+          ├─ 72h cross-source clustering + Gemini Flash / heuristic dual-axis scorer
+          ├─ Stage qualifying drafts into handhelds.wtf Supabase (discovery_candidates)
+          └─ 4-channel Discord triage:
+                • High-score spikes alert immediately with interactive buttons
+                • Medium-score items roll into a daily digest
 ```
 
 The first search for a keyword looks back 14 days for new repos and 3 days for pushes. After that, each check covers the time since the previous check, with a one-hour overlap. When you track a repo, its baseline is recorded straight away. Its first update shows up at the next change, so tracking an existing repo doesn't flood you with old history.
