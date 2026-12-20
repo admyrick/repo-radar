@@ -232,6 +232,10 @@ export const DEFAULT_SETTINGS = {
   wtf_admin_url: 'https://handhelds.wtf/admin',
   wtf_auto_stage_min_score: '55',
   wtf_auto_publish_verified_feeds: 'true',
+  // Bluesky Adapter (optional free App Password for keyword search; author feeds work keyless)
+  bsky_identifier: '',
+  bsky_app_password: '',
+  bsky_pds_url: 'https://bsky.social',
   // X / Twitter Adapter (optional API v2 or RSS bridge)
   x_bearer_token: '',
   x_rss_bridge_url: '',
@@ -246,6 +250,7 @@ const SECRET_KEYS = new Set([
   'discord_webhook_url',
   'llm_api_key',
   'wtf_supabase_service_key',
+  'bsky_app_password',
   'x_bearer_token',
 ]);
 
@@ -267,6 +272,9 @@ const ENV_MAP = {
   wtf_supabase_url: 'WTF_SUPABASE_URL',
   wtf_supabase_service_key: 'WTF_SUPABASE_SERVICE_KEY',
   wtf_admin_url: 'WTF_ADMIN_URL',
+  bsky_identifier: 'BSKY_IDENTIFIER',
+  bsky_app_password: 'BSKY_APP_PASSWORD',
+  bsky_pds_url: 'BSKY_PDS_URL',
   x_bearer_token: 'X_BEARER_TOKEN',
   x_rss_bridge_url: 'X_RSS_BRIDGE_URL',
 };
@@ -331,3 +339,27 @@ if (getSetting('sources_seeded') !== 'true') {
   });
   setSetting('sources_seeded', 'true');
 }
+
+// ---------- migrate broken default source URLs on existing v2 databases ----------
+export const GBATEMP_LEGACY_URL = 'https://gbatemp.net/forums/index.rss';
+export const GBATEMP_GOOGLE_NEWS_RSS = 'https://news.google.com/rss/search?q=site:gbatemp.net+when:3d&hl=en-US&gl=US&ceid=US:en';
+
+export function migrateBrokenDefaultSources(database = db) {
+  const rows = database.prepare("SELECT id, config_json FROM sources WHERE type = 'rss'").all();
+  let migrated = 0;
+  for (const row of rows) {
+    try {
+      const cfg = JSON.parse(row.config_json || '{}');
+      if (cfg.url === GBATEMP_LEGACY_URL) {
+        cfg.url = GBATEMP_GOOGLE_NEWS_RSS;
+        database.prepare('UPDATE sources SET config_json = ?, last_error = NULL WHERE id = ?')
+          .run(JSON.stringify(cfg), row.id);
+        migrated++;
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  return migrated;
+}
+migrateBrokenDefaultSources(db);
