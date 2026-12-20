@@ -13,7 +13,7 @@ const { normalizeUrl, extractGithubRepo, extractLinks, parseFeedXml } = await im
 const { discordMessageToSignal } = await import('../src/adapters/index.js');
 const { scoreClusterHeuristic } = await import('../src/scorer.js');
 const { ingestSignals, getCluster, listClusters, setClusterStatus, clusterStats } = await import('../src/clustering.js');
-const { buildCatalogInsertRow } = await import('../src/wtfSync.js');
+const { buildCatalogInsertRow, buildSupabaseAuthHeaders } = await import('../src/wtfSync.js');
 const { pollBluesky, clearBlueskySessionCache } = await import('../src/adapters/bluesky.js');
 const { pollReddit } = await import('../src/adapters/reddit.js');
 const {
@@ -364,4 +364,19 @@ test('migrateBrokenDefaultSources upgrades legacy GBAtemp RSS URL and clears las
   const row = db.prepare('SELECT config_json, last_error FROM sources WHERE id = ?').get(Number(ins.lastInsertRowid));
   assert.equal(JSON.parse(row.config_json).url, GBATEMP_GOOGLE_NEWS_RSS);
   assert.equal(row.last_error, null);
+});
+
+test('buildSupabaseAuthHeaders sends apikey-only for sb_secret_ keys, Bearer for legacy JWTs, and rejects publishable keys', () => {
+  const secretHeaders = buildSupabaseAuthHeaders('sb_secret_abc123');
+  assert.equal(secretHeaders.apikey, 'sb_secret_abc123');
+  assert.equal('Authorization' in secretHeaders, false);
+
+  const legacyHeaders = buildSupabaseAuthHeaders('eyJhbGciOiJIUzI1NiJ9.payload.sig');
+  assert.equal(legacyHeaders.apikey, 'eyJhbGciOiJIUzI1NiJ9.payload.sig');
+  assert.equal(legacyHeaders.Authorization, 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig');
+
+  assert.throws(
+    () => buildSupabaseAuthHeaders('sb_publishable_publickey'),
+    /Secret key \(sb_secret_\.\.\.\) or legacy service_role JWT/i,
+  );
 });

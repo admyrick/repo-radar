@@ -28,14 +28,26 @@ function restBase() {
   return getSetting('wtf_supabase_url').replace(/\/$/, '') + '/rest/v1';
 }
 
-function authHeaders(extra = {}) {
-  const key = getSetting('wtf_supabase_service_key');
-  return {
+export function buildSupabaseAuthHeaders(rawKey, extra = {}) {
+  const key = String(rawKey || '').trim();
+  if (key.startsWith('sb_publishable_')) {
+    throw new Error('handhelds.wtf requires a Secret key (sb_secret_...) or legacy service_role JWT — not a publishable/anon key.');
+  }
+  const headers = {
     apikey: key,
-    Authorization: `Bearer ${key}`,
     'Content-Type': 'application/json',
     ...extra,
   };
+  // New Supabase sb_secret_... keys are opaque tokens (not JWTs) and fail with HTTP 401
+  // if sent in Authorization: Bearer. Only send Bearer for legacy JWT service_role keys.
+  if (key && !key.startsWith('sb_')) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  return headers;
+}
+
+function authHeaders(extra = {}) {
+  return buildSupabaseAuthHeaders(getSetting('wtf_supabase_service_key'), extra);
 }
 
 async function supaFetch(path, { method = 'GET', body, headers = {} } = {}) {

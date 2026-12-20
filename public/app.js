@@ -731,7 +731,7 @@ const SETTINGS_FORM = [
   ]],
   ['handhelds.wtf Supabase Staging & Auto-Publish', [
     ['wtf_supabase_url', 'Supabase Project URL', 'e.g. https://xxxx.supabase.co', 'text'],
-    ['wtf_supabase_service_key', 'Service Role Key', 'Used to stage discovery_candidates and 1-click promote approved entries.', 'secret'],
+    ['wtf_supabase_service_key', 'Secret / Service Role Key', 'Supabase Secret key (sb_secret_...) or legacy service_role JWT — not the publishable/anon key.', 'secret'],
     ['wtf_admin_url', 'Admin Panel URL', 'Used for the [Edit in Admin] button (default: https://handhelds.wtf/admin).', 'text'],
     ['wtf_auto_stage_min_score', 'Auto-stage min score', 'Clusters scoring at or above this automatically upsert into discovery_candidates.', 'number'],
     ['wtf_auto_publish_verified_feeds', 'Auto-update listed releases', 'Automatically update version tags on already-listed handhelds.wtf entries when tracked repos publish stable releases.', 'bool'],
