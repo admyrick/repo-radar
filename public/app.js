@@ -736,9 +736,14 @@ const SETTINGS_FORM = [
     ['wtf_auto_stage_min_score', 'Auto-stage min score', 'Clusters scoring at or above this automatically upsert into discovery_candidates.', 'number'],
     ['wtf_auto_publish_verified_feeds', 'Auto-update listed releases', 'Automatically update version tags on already-listed handhelds.wtf entries when tracked repos publish stable releases.', 'bool'],
   ]],
+  ['Bluesky Adapter (Free App Password for Keyword Search)', [
+    ['bsky_identifier', 'Bluesky Handle', 'e.g. yourname.bsky.social. Needed for keyword search sources; author handle feeds work without login.', 'text'],
+    ['bsky_app_password', 'Bluesky App Password', 'Free from Bluesky → Settings → Privacy & Security → App Passwords.', 'secret'],
+    ['bsky_pds_url', 'PDS Host (optional)', 'Leave as https://bsky.social unless you self-host a Bluesky PDS.', 'text'],
+  ]],
   ['X / Twitter Adapter (Optional)', [
     ['x_bearer_token', 'X API v2 Bearer Token', 'Optional. Used for recent search queries on X.', 'secret'],
-    ['x_rss_bridge_url', 'RSS Bridge Base URL', 'Optional fallback (e.g. https://rsshub.app/twitter/user) when no X API token is set.', 'text'],
+    ['x_rss_bridge_url', 'RSS Bridge Base URL', 'Optional fallback (e.g. http://<zimaos-ip>:1200/twitter/user) when no X API token is set.', 'text'],
   ]],
   ['Discovery', [
     ['poll_interval_minutes', 'Check every (minutes)', 'How often to poll GitHub keywords, tracked repos, and pluggable sources.', 'number'],

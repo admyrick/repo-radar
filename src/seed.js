@@ -102,7 +102,11 @@ export const SEED_SOURCES = [
     type: 'rss',
     name: 'GBAtemp News & Homebrew',
     enabled: true,
-    config: { url: 'https://gbatemp.net/forums/index.rss', category: 'community', max_items: 20 },
+    config: {
+      url: 'https://news.google.com/rss/search?q=site:gbatemp.net+when:3d&hl=en-US&gl=US&ceid=US:en',
+      category: 'community',
+      max_items: 20,
+    },
   },
   {
     type: 'rss',

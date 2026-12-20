@@ -14,7 +14,15 @@ const { discordMessageToSignal } = await import('../src/adapters/index.js');
 const { scoreClusterHeuristic } = await import('../src/scorer.js');
 const { ingestSignals, getCluster, listClusters, setClusterStatus, clusterStats } = await import('../src/clustering.js');
 const { buildCatalogInsertRow } = await import('../src/wtfSync.js');
-const { db } = await import('../src/db.js');
+const { pollBluesky, clearBlueskySessionCache } = await import('../src/adapters/bluesky.js');
+const { pollReddit } = await import('../src/adapters/reddit.js');
+const {
+  db,
+  setSetting,
+  migrateBrokenDefaultSources,
+  GBATEMP_LEGACY_URL,
+  GBATEMP_GOOGLE_NEWS_RSS,
+} = await import('../src/db.js');
 
 test.after(() => {
   db.close();
@@ -227,4 +235,133 @@ test('cluster triage status transitions and stats counts work cleanly', () => {
 
   const after = clusterStats();
   assert.equal(after.claimed_stories, before.claimed_stories + 1);
+});
+
+test('pollBluesky authenticates searchPosts via free App Password and reports clear error when unconfigured', async () => {
+  clearBlueskySessionCache();
+  setSetting('bsky_identifier', '');
+  setSetting('bsky_app_password', '');
+
+  await assert.rejects(
+    () => pollBluesky(
+      { config: { query: 'portmaster', limit: 10 } },
+      { fetchImpl: async () => new Response('Forbidden', { status: 403 }) },
+    ),
+    /App Password in Settings/i,
+  );
+
+  setSetting('bsky_identifier', '@tester.bsky.social');
+  setSetting('bsky_app_password', 'abcd-efgh-ijkl-mnop');
+  const seenCalls = [];
+  const fakeFetch = async (url, opts = {}) => {
+    seenCalls.push({ url, auth: opts.headers?.Authorization || null });
+    if (url.includes('com.atproto.server.createSession')) {
+      return Response.json({ accessJwt: 'jwt-test-123' });
+    }
+    if (url.includes('app.bsky.feed.searchPosts')) {
+      return Response.json({
+        posts: [
+          {
+            uri: 'at://did:plc:123/app.bsky.feed.post/abc',
+            likeCount: 12,
+            repostCount: 3,
+            author: { handle: 'dev.bsky.social' },
+            record: { text: 'New PortMaster build https://github.com/PortsMaster/PortMaster-GUI', createdAt: '2026-12-20T10:00:00Z' },
+          },
+        ],
+      });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const first = await pollBluesky({ config: { query: 'portmaster', limit: 10, min_likes: 3 } }, { fetchImpl: fakeFetch });
+  assert.equal(first.length, 1);
+  assert.equal(first[0].github_repo, 'portsmaster/portmaster-gui');
+  assert.equal(seenCalls.length, 2);
+  assert.equal(seenCalls[1].auth, 'Bearer jwt-test-123');
+
+  // Second search reuses cached JWT without another createSession call
+  await pollBluesky({ config: { query: 'muos', limit: 10 } }, { fetchImpl: fakeFetch });
+  assert.equal(seenCalls.length, 3);
+  setSetting('bsky_identifier', '');
+  setSetting('bsky_app_password', '');
+  clearBlueskySessionCache();
+});
+
+test('pollReddit uses Arctic Shift primary and falls back to Google News RSS on outage', async () => {
+  const arcticItems = await pollReddit(
+    { config: { subreddit: 'SBCGaming', limit: 10, min_score: 20 } },
+    {
+      skipDelay: true,
+      fetchImpl: async (url) => {
+        assert.ok(url.startsWith('https://arctic-shift.photon-reddit.com/api/posts/search'));
+        return Response.json({
+          data: [
+            {
+              id: 'fresh1',
+              title: 'New muOS release for RG35XX',
+              selftext: 'Download at https://github.com/MustardOS/internal',
+              author: 'dev1',
+              permalink: '/r/SBCGaming/comments/fresh1/new_muos/',
+              is_self: true,
+              score: 1, // brand-new post archived before score sync should still pass
+              created_utc: 1766220000,
+            },
+            {
+              id: 'low2',
+              title: 'Low-voted question',
+              selftext: 'what should I buy',
+              author: 'user2',
+              permalink: '/r/SBCGaming/comments/low2/q/',
+              is_self: true,
+              score: 4, // synced score below min_score=20 is filtered
+              created_utc: 1766210000,
+            },
+            {
+              id: 'sticky3',
+              title: 'Weekly thread',
+              stickied: true,
+              score: 500,
+            },
+          ],
+        });
+      },
+    },
+  );
+  assert.equal(arcticItems.length, 1);
+  assert.equal(arcticItems[0].external_id, 'reddit:fresh1');
+  assert.equal(arcticItems[0].github_repo, 'mustardos/internal');
+  assert.equal(arcticItems[0].metrics.via, 'arctic_shift');
+
+  // Fallback to Google News RSS if Arctic Shift returns 503
+  const fallbackItems = await pollReddit(
+    { config: { subreddit: 'portmaster', limit: 10 } },
+    {
+      skipDelay: true,
+      fetchImpl: async (url) => {
+        if (url.includes('arctic-shift.photon-reddit.com')) {
+          return new Response('Service Unavailable', { status: 503 });
+        }
+        assert.ok(url.includes('news.google.com/rss/search'));
+        return new Response(`<?xml version="1.0"?><rss><channel><item>
+          <title>Balatro PortMaster guide - Reddit</title>
+          <link>https://www.reddit.com/r/portmaster/comments/abc123/balatro/</link>
+          <pubDate>Sun, 20 Dec 2026 12:00:00 GMT</pubDate>
+        </item></channel></rss>`, { status: 200 });
+      },
+    },
+  );
+  assert.equal(fallbackItems.length, 1);
+  assert.equal(fallbackItems[0].title, 'Balatro PortMaster guide');
+  assert.equal(fallbackItems[0].metrics.via, 'google_news_rss');
+});
+
+test('migrateBrokenDefaultSources upgrades legacy GBAtemp RSS URL and clears last_error', () => {
+  const ins = db.prepare("INSERT INTO sources(type, name, config_json, enabled, last_error) VALUES('rss', 'Legacy GBAtemp', ?, 1, 'RSS fetch failed (403)')")
+    .run(JSON.stringify({ url: GBATEMP_LEGACY_URL, category: 'community', max_items: 20 }));
+  const migrated = migrateBrokenDefaultSources(db);
+  assert.ok(migrated >= 1);
+  const row = db.prepare('SELECT config_json, last_error FROM sources WHERE id = ?').get(Number(ins.lastInsertRowid));
+  assert.equal(JSON.parse(row.config_json).url, GBATEMP_GOOGLE_NEWS_RSS);
+  assert.equal(row.last_error, null);
 });
